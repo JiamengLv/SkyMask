@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# 训练数据与权重（体积大，不上传）
+training_data_path/**/*.fits
+training_data_path/**/*.fits.fz
+training_data_path/**/*.png
+model_path_new/**/*.pth
+model_path_new/**/*.png
+model_path_new/**/*.txt
+
+# 运行产物
+result.png
+example_visualization.png
+*.log
+.DS_Store
+.vscode/
+.idea/

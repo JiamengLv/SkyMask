@@ -1,0 +1,16 @@
+fastapi
+uvicorn
+jinja2
+torch
+opencv-python
+numpy
+astropy
+Pillow
+matplotlib
+tqdm
+requests
+photutils
+scikit-image
+scipy
+pydantic
+python-multipart
