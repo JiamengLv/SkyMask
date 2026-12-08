@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SkyMask - 天文分割纠偏平台</title>
+    <style>
+        :root {
+            --primary: #2563eb;
+            --sidebar-width: 300px;
+            --panel-bg: #ffffff;
+            --bg: #f1f5f9;
+        }
+
+        body { font-family: system-ui, sans-serif; margin: 0; display: flex; flex-direction: column; height: 100vh; overflow: hidden; background: var(--bg); }
+
+        /* 上侧微调栏 - 收缩为窄条 */
+        .top-bar {
+            background: #1e293b; color: white; padding: 10px 20px;
+            display: flex; align-items: center; gap: 20px; z-index: 100;
+        }
+        .top-bar input { background: #334155; border: 1px solid #475569; color: white; padding: 5px 10px; border-radius: 4px; width: 250px; font-size: 12px; }
+
+        /* 主布局 */
+        .main-container { display: flex; flex: 1; overflow: hidden; }
+
+        /* 左侧边栏 */
+        .sidebar {
+            width: var(--sidebar-width); background: var(--panel-bg);
+            border-right: 1px solid #e2e8f0; display: flex; flex-direction: column;
+        }
+        .sidebar-header { padding: 15px; border-bottom: 1px solid #eee; font-weight: bold; }
+        .file-list { flex: 1; overflow-y: auto; padding: 10px; }
+        .file-item { 
+            padding: 10px; margin-bottom: 5px; border-radius: 6px; cursor: pointer; 
+            border: 1px solid transparent; transition: all 0.2s; font-size: 13px;
+        }
+        .file-item:hover { background: #f8fafc; }
+        .file-item.active { background: #eff6ff; border-color: var(--primary); color: var(--primary); }
+
+        /* 右侧画布区 */
+        .content-area { flex: 1; position: relative; display: flex; flex-direction: column; background: #cbd5e1; }
+        
+        /* 工具栏 */
+        .canvas-tools {
+            background: white; padding: 10px 20px; display: flex; align-items: center; gap: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+        }
+
+        /* 画布容器 */
+        .canvas-container {
+            flex: 1; position: relative; display: flex; justify-content: center; align-items: center;
+            overflow: auto; padding: 20px;
+        }
+        .canvas-wrapper {
+            position: relative;
+            box-shadow: 0 0 20px rgba(0,0,0,0.2);
+            background: white;
+            width: 680px;
+            height: 680px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        #base-image { display: block; max-width: 100%; max-height: 100%; width: 100%; height: 100%; }
+        #mask-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; cursor: crosshair; }
+
+        .btn { padding: 6px 12px; border-radius: 4px; border: none; cursor: pointer; font-weight: 500; }
+        .btn-primary { background: var(--primary); color: white; }
+        .btn-tool { background: #f1f5f9; color: #475569; }
+        .btn-tool.active { background: var(--primary); color: white; }
+    </style>
+</head>
+<body>
+    
+<div class="top-bar">
+    <div style="font-weight: bold; margin-right: 10px;">SkyMask</div>
+    <input type="text" id="train-path" placeholder="训练数据路径" value="training_data_path/">
+    <button class="btn btn-primary" onclick="startTrain()">一键启动训练</button>
+    <div id="train-status" style="font-size: 12px; color: #94a3b8;">等待指令...</div>
+</div>
+
+<div class="main-container">
+    <div class="sidebar">
+        <div class="sidebar-header">文件资源浏览</div>
+        <div style="padding: 15px;">
+            <button class="btn btn-tool" style="width: 100%;" onclick="loadTrainImages()">加载图片列表</button>
+        </div>
+        <div class="file-list" id="file-list"></div>
+    </div>
+
+    <div class="content-area">
+        <div class="canvas-tools">
+            <div style="display: flex; gap: 5px; align-items: center;">
+                <button class="btn btn-tool active" id="tool-brush" onclick="setTool('brush')">🖌️ 画笔</button>
+                <button class="btn btn-tool" id="tool-eraser" onclick="setTool('eraser')">🧽 橡皮擦</button>
+                <button class="btn btn-tool" id="undo-btn" onclick="undoMask()" style="margin-left:10px;">撤回</button>
+                <span style="margin-left:16px;">大小:</span>
+                <input type="range" id="tool-size" min="2" max="60" value="10" style="width:80px;vertical-align:middle;" oninput="updateToolSize(this.value)">
+                <span id="tool-size-label" style="min-width:24px;display:inline-block;">10</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px; font-size: 13px;">
+                <span>结果透明度:</span>
+                <input type="range" id="opacity-range" min="0" max="100" value="50" oninput="updateOpacity(this.value)" style="accent-color: #f43f5e;">
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px; font-size: 13px;">
+                <span style="color:#2563eb;">不确定度透明度:</span>
+                <input type="range" id="uncertainty-alpha-range" min="0" max="100" value="40" style="width:80px;vertical-align:middle;accent-color:#2563eb;" oninput="updateUncertaintyAlpha(this.value)">
+                <span id="uncertainty-alpha-label" style="min-width:24px;display:inline-block;">0.40</span>
+            </div>
+
+            <button class="btn btn-primary" style="margin-left: auto;" onclick="saveCorrection()">保存人工纠偏数据</button>
+        </div>
+
+        <div class="canvas-container">
+            <div style="display:flex;width:100%;height:100%;gap:48px;">
+                <div style="flex:0.05;min-width:0;"></div>
+                <div style="flex:2;min-width:0;">
+                    <div class="canvas-wrapper" id="canvas-wrapper">
+                        <img id="base-image" src="" alt="">
+                        <canvas id="mask-canvas" style="display:block;position:absolute;top:0;left:0;width:100%;height:100%;"></canvas>
+                    </div>
+                </div>
+                <div style="flex:1;min-width:350px;max-width:520px;background:#fff;border-radius:12px;box-shadow:0 2px 12px #0002;padding:18px 18px 18px 18px;display:flex;flex-direction:column;align-items:center;">
+                    <div style="width:100%;margin-bottom:18px;">
+                        <div style="font-size:20px;font-weight:bold;text-align:center;margin-bottom:10px;"> 模型对比 </div>
+                        <div id="compare-panel" style="width:100%;display:flex;align-items:center;gap:12px;justify-content:center;">
+                            <div style="display:flex;flex-direction:column;align-items:center;width:100%;gap:2px;">
+                                <select id="modelA" style="min-width:120px;padding:2px 6px;"></select>
+                                <span style="font-size:13px;line-height:22px;">VS</span>
+                                <select id="modelB" style="min-width:120px;padding:2px 6px;"></select>
+                            </div>
+                            <button class="btn btn-tool" style="padding:4px 16px;align-self:flex-end;" onclick="compareModels()">对比</button>
+                        </div>
+                    </div>
+                    <div id="compare-result-panel" style="width:100%;display:flex;flex-direction:column;gap:18px;justify-content:flex-start;align-items:center;"></div>
+                </div>
+            </div>
+        </div>
+
+        <div id="annotation-actions" style="width:100%;display:flex;align-items:center;gap:10px;justify-content:center;margin:24px 0 2px 0;">
+            <button class="btn btn-tool" id="prev-btn" onclick="gotoImage(-1)">上一张</button>
+            <button class="btn btn-primary" onclick="saveCorrection()">保存人工纠偏数据</button>
+            <button class="btn btn-tool" id="next-btn" onclick="gotoImage(1)">下一张</button>
+            <span style="margin-left:20px;font-size:13px;color:#475569;">已修改张数: <span id="modified-count">0</span></span>
+        </div>
+        </div>
+    </div>
+</div>
+
+<script>
+        // 撤回栈
+        let maskUndoStack = [];
+        const MAX_UNDO = 20;
+    let currentTool = 'brush';
+    let isDrawing = false;
+    const canvas = document.getElementById('mask-canvas');
+    const ctx = canvas.getContext('2d');
+    const baseImg = document.getElementById('base-image');
+    let currentIdx = 0;
+    let modifiedImages = new Set();
+    // let zoom = 1.0; // 缩放功能已移除
+    let lastDrawW = 0, lastDrawH = 0;
+    let toolSize = 10;
+    let modelList = [];
+    // 加载模型列表
+    async function loadModelList() {
+        const resp = await fetch('/models');
+        const data = await resp.json();
+        modelList = data.models || [];
+        const selA = document.getElementById('modelA');
+        const selB = document.getElementById('modelB');
+        selA.innerHTML = '';
+        selB.innerHTML = '';
+        modelList.forEach((m, i) => {
+            const optA = document.createElement('option');
+            optA.value = m;
+            optA.textContent = m;
+            selA.appendChild(optA);
+            const optB = document.createElement('option');
+            optB.value = m;
+            optB.textContent = m;
+            selB.appendChild(optB);
+        });
+        // 默认A最新，B次新
+        if (modelList.length > 0) selA.value = modelList[0];
+        if (modelList.length > 1) selB.value = modelList[1];
+    }
+
+    // 页面加载时拉取允许根目录，再加载模型与图片列表
+    window.addEventListener('DOMContentLoaded', async function() {
+        try {
+            const resp = await fetch('/roots', { headers: { 'X-Token': 'change-me' } });
+            const data = await resp.json();
+            const roots = data.roots || {};
+            window.ROOT_MAP = {};
+            Object.keys(roots).forEach(k => {
+                let p = String(roots[k]).replace(/\\/g, '/');
+                if (!p.endsWith('/')) p += '/';
+                window.ROOT_MAP[k] = p;
+            });
+            const trainInput = document.getElementById('train-path');
+            if (window.ROOT_MAP.data) {
+                trainInput.value = window.ROOT_MAP.data;
+            }
+        } catch (e) {
+            console.warn('加载 /roots 失败，使用默认相对路径', e);
+            window.ROOT_MAP = window.ROOT_MAP || {};
+        }
+        loadModelList();
+        loadTrainImages();
+    });
+    // 对比两个模型
+    async function compareModels() {
+        const selA = document.getElementById('modelA');
+        const selB = document.getElementById('modelB');
+        const modelA = selA.value;
+        const modelB = selB.value;
+        const items = window._trainImageItems || [];
+        if (!items.length) {
+            alert('请先加载图片列表');
+            return;
+        }
+        const item = items[currentIdx];
+        if (!item) {
+            alert('未选中图片');
+            return;
+        }
+        const trainPath = document.getElementById('train-path').value;
+        const imagesDir = trainPath.replace(/\\/g, '/').replace(/\/$/, '') + '/Images';
+        const rootKey = 'service';
+        const rootVal = window.ROOT_MAP || {};
+        let rel = imagesDir;
+        if (rootVal[rootKey] && imagesDir.startsWith(rootVal[rootKey])) {
+            rel = imagesDir.slice(rootVal[rootKey].length).replace(/^\/+/,'');
+        }
+        const relPath = (rel ? rel.replace(/\/$/, '') + '/' : '') + item.name;
+        // 获取绝对路径
+        const resp = await fetch('/files/select', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Token': 'change-me' },
+            body: JSON.stringify({ root_key: rootKey, relpaths: [relPath] })
+        });
+        const data = await resp.json();
+        if (!data.full_paths || !data.full_paths.length) {
+            alert('找不到文件: ' + relPath);
+            return;
+        }
+        const absPath = data.full_paths[0];
+        // 并行请求两个模型
+        const [resA, resB] = await Promise.all([
+            fetch('/infer_by_path', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Token': 'change-me' },
+                body: JSON.stringify({ path: absPath, model_file: modelA })
+            }),
+            fetch('/infer_by_path', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Token': 'change-me' },
+                body: JSON.stringify({ path: absPath, model_file: modelB })
+            })
+        ]);
+        const resultA = await resA.json();
+        const resultB = await resB.json();
+        showCompareResult(resultA, resultB);
+    }
+
+    // 展示对比结果到右侧
+    function showCompareResult(resultA, resultB) {
+        const panel = document.getElementById('compare-result-panel');
+        panel.innerHTML = `
+            <div style='width:100%;display:flex;flex-direction:column;align-items:center;'>
+                <div style='font-size:13px;color:#2563eb;font-weight:bold;margin-bottom:6px;'>A: ${resultA.model_file}</div>
+                <div style='background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;padding:6px;margin-bottom:12px;'>
+                    <img src="data:image/png;base64,${resultA.mask}" style="max-width:220px;max-height:200px;display:block;">
+                </div>
+            </div>
+            <div style='width:100%;display:flex;flex-direction:column;align-items:center;'>
+                <div style='font-size:13px;color:#f43f5e;font-weight:bold;margin-bottom:6px;'>B: ${resultB.model_file}</div>
+                <div style='background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;padding:6px;'>
+                    <img src="data:image/png;base64,${resultB.mask}" style="max-width:220px;max-height:200px;display:block;">
+                </div>
+            </div>
+        `;
+    }
+
+
+    // 自动列出训练集图片
+    async function loadTrainImages() {
+        const trainPath = document.getElementById('train-path').value;
+        const imagesDir = trainPath.replace(/\\/g, '/').replace(/\/$/, '') + '/Images';
+        // 假设根目录key为'service'，可根据实际调整
+        const rootKey = 'service';
+        // 获取相对路径
+        let rel = imagesDir;
+        const rootVal = window.ROOT_MAP || {};
+        if (rootVal[rootKey] && imagesDir.startsWith(rootVal[rootKey])) {
+            rel = imagesDir.slice(rootVal[rootKey].length).replace(/^\/+/, '');
+        }
+        const resp = await fetch(`/files?root_key=${rootKey}&subdir=${encodeURIComponent(rel)}&pattern=*.fits`, {
+            headers: { 'X-Token': 'change-me' }
+        });
+        const data = await resp.json();
+        const list = document.getElementById('file-list');
+        list.innerHTML = "";
+        window._inferResults = [];
+        if (!data.items || !data.items.length) {
+            list.innerHTML = '<div style="color:#888;padding:10px;">未找到训练集图片</div>';
+            return;
+        }
+        data.items.forEach((item, idx) => {
+            const div = document.createElement('div');
+            div.className = 'file-item';
+            div.innerHTML = `📄 ${item.name}`;
+            div.onclick = () => {
+                document.querySelectorAll('.file-item').forEach(e => e.classList.remove('active'));
+                div.classList.add('active');
+                currentIdx = idx;
+                inferTrainImage(item, idx);
+            };
+            list.appendChild(div);
+        });
+        // 默认选中第一张
+        if (data.items.length > 0) {
+            document.querySelectorAll('.file-item')[0].classList.add('active');
+            currentIdx = 0;
+            inferTrainImage(data.items[0], 0);
+        }
+        // 保存图片项用于切换
+        window._trainImageItems = data.items;
+    }
+
+    // 推理训练集图片
+    async function inferTrainImage(item, idx) {
+        const trainPath = document.getElementById('train-path').value;
+        const imagesDir = trainPath.replace(/\\/g, '/').replace(/\/$/, '') + '/Images';
+        const rootKey = 'service';
+        // 计算相对路径
+        const rootVal = window.ROOT_MAP || {};
+        let rel = imagesDir;
+        if (rootVal[rootKey] && imagesDir.startsWith(rootVal[rootKey])) {
+            rel = imagesDir.slice(rootVal[rootKey].length).replace(/^\/+/,'');
+        }
+        // 拼接相对路径
+        const relPath = (rel ? rel.replace(/\/$/, '') + '/' : '') + item.name;
+        // 通过 select_files 获取绝对路径
+        const resp = await fetch('/files/select', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Token': 'change-me' },
+            body: JSON.stringify({ root_key: rootKey, relpaths: [relPath] })
+        });
+        const data = await resp.json();
+        if (!data.full_paths || !data.full_paths.length) {
+            alert('找不到文件: ' + relPath);
+            return;
+        }
+        // 后端需实现/infer_by_path接口，传递本地路径
+        const inferResp = await fetch('/infer_by_path', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Token': 'change-me' },
+            body: JSON.stringify({ path: data.full_paths[0] })
+        });
+        if (!inferResp.ok) {
+            alert('推理失败');
+            return;
+        }
+        const inferData = await inferResp.json();
+        window._inferResults[idx] = inferData;
+        showInferResult(idx);
+        // 高亮当前
+        const fileItems = document.querySelectorAll('.file-item');
+        fileItems.forEach(e => e.classList.remove('active'));
+        if (fileItems[idx]) fileItems[idx].classList.add('active');
+    }
+
+
+    // 展示推理结果到画布
+    function showInferResult(idx) {
+        const result = window._inferResults && window._inferResults[idx];
+        if (!result) return;
+        if (result.error) {
+            baseImg.src = "";
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            alert(result.filename + ': ' + result.error);
+            return;
+        }
+        // 原图
+        baseImg.src = 'data:image/png;base64,' + result.original;
+        baseImg.onload = () => {
+            drawCanvasWithZoom();
+        };
+
+
+    }
+
+    function drawCanvasWithZoom() {
+        const wrapper = document.getElementById('canvas-wrapper');
+        // 固定正方形区域
+        const boxW = wrapper.clientWidth;
+        const boxH = wrapper.clientHeight;
+        const imgW = baseImg.naturalWidth;
+        const imgH = baseImg.naturalHeight;
+        // 以正方形区域为基准，等比缩放图片和mask（无缩放功能，zoom恒为1）
+        let scale = Math.min(boxW / imgW, boxH / imgH);
+        const drawW = Math.round(imgW * scale);
+        const drawH = Math.round(imgH * scale);
+        lastDrawW = drawW;
+        lastDrawH = drawH;
+
+        // 居中显示
+        baseImg.style.width = drawW + 'px';
+        baseImg.style.height = drawH + 'px';
+        baseImg.style.position = 'absolute';
+        baseImg.style.left = ((boxW - drawW) / 2) + 'px';
+        baseImg.style.top = ((boxH - drawH) / 2) + 'px';
+
+        canvas.width = drawW;
+        canvas.height = drawH;
+        canvas.style.position = 'absolute';
+        canvas.style.left = ((boxW - drawW) / 2) + 'px';
+        canvas.style.top = ((boxH - drawH) / 2) + 'px';
+
+
+        const idx = currentIdx;
+        const result = window._inferResults && window._inferResults[idx];
+        if (!result) return;
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 1. 叠加mask
+        const maskImg = new window.Image();
+        maskImg.src = 'data:image/png;base64,' + result.mask;
+        maskImg.onload = () => {
+            // 先将mask拉伸到原图尺寸，再等比缩放到画布
+            const maskCanvas = document.createElement('canvas');
+            const maskCtx = maskCanvas.getContext('2d');
+            maskCanvas.width = imgW;
+            maskCanvas.height = imgH;
+            maskCtx.drawImage(maskImg, 0, 0, maskImg.naturalWidth, maskImg.naturalHeight, 0, 0, imgW, imgH);
+
+            // 处理mask像素
+            const maskData = maskCtx.getImageData(0, 0, imgW, imgH);
+            const data = maskData.data;
+            for (let i = 0; i < data.length; i += 4) {
+                if (data[i] > 127) {
+                    data[i] = 255;
+                    data[i+1] = 0;
+                    data[i+2] = 0;
+                    data[i+3] = 128;
+                } else {
+                    data[i+3] = 0;
+                }
+            }
+            maskCtx.putImageData(maskData, 0, 0);
+            // mask和原图同缩放、同居中
+            ctx.drawImage(maskCanvas, 0, 0, imgW, imgH, 0, 0, drawW, drawH);
+
+            // 2. 叠加uncertainty（蓝色，alpha可调）
+            if (result.uncertainty) {
+                const uncImg = new window.Image();
+                uncImg.src = 'data:image/png;base64,' + result.uncertainty;
+                uncImg.onload = () => {
+                    const uncCanvas = document.createElement('canvas');
+                    const uncCtx = uncCanvas.getContext('2d');
+                    uncCanvas.width = imgW;
+                    uncCanvas.height = imgH;
+                    uncCtx.drawImage(uncImg, 0, 0, uncImg.naturalWidth, uncImg.naturalHeight, 0, 0, imgW, imgH);
+                    const uncData = uncCtx.getImageData(0, 0, imgW, imgH);
+                    const uncArr = uncData.data;
+                    // 可调透明度
+                    const uncertaintyAlpha = window.uncertaintyAlpha !== undefined ? window.uncertaintyAlpha : 0.4;
+                    for (let i = 0; i < uncArr.length; i += 4) {
+                        // 取灰度，映射为蓝色
+                        const v = uncArr[i];
+                        uncArr[i] = 0;      // R
+                        uncArr[i+1] = 0;    // G
+                        uncArr[i+2] = 255;  // B
+                        uncArr[i+3] = Math.round(v * uncertaintyAlpha); // alpha
+                    }
+                    uncCtx.putImageData(uncData, 0, 0);
+                    ctx.drawImage(uncCanvas, 0, 0, imgW, imgH, 0, 0, drawW, drawH);
+                };
+            }
+        };
+
+        // 缩放UI已移除
+    }
+
+    // function zoomCanvas(factor) { /* 已移除缩放功能 */ }
+
+    // 移除画布尺寸切换功能，画布固定为800x800
+
+    // 3. 画布交互逻辑
+    canvas.onmousedown = (e) => {
+        // 保存撤回快照
+        try {
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            maskUndoStack.push(imgData);
+            if (maskUndoStack.length > MAX_UNDO) maskUndoStack.shift();
+        } catch (e) {}
+        isDrawing = true;
+        ctx.beginPath();
+        ctx.moveTo(e.offsetX, e.offsetY);
+        // 撤回功能
+        function undoMask() {
+            if (maskUndoStack.length > 0) {
+                const last = maskUndoStack.pop();
+                ctx.putImageData(last, 0, 0);
+            }
+        }
+    };
+
+    canvas.onmousemove = (e) => {
+        if (!isDrawing) return;
+        ctx.lineWidth = toolSize;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (currentTool === 'brush') {
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.strokeStyle = "rgba(255, 0, 0, 1)";
+        } else {
+            ctx.globalCompositeOperation = 'destination-out';
+            ctx.strokeStyle = "rgba(0, 0, 0, 1)";
+        }
+        ctx.lineTo(e.offsetX, e.offsetY);
+        ctx.stroke();
+    };
+
+    function updateToolSize(val) {
+        toolSize = parseInt(val);
+        document.getElementById('tool-size-label').textContent = toolSize;
+    }
+    // 初始化label
+    updateToolSize(document.getElementById('tool-size').value);
+
+    canvas.onmouseup = () => isDrawing = false;
+
+    // 4. UI 辅助功能
+    function setTool(tool) {
+        currentTool = tool;
+        document.getElementById('tool-brush').classList.toggle('active', tool === 'brush');
+        document.getElementById('tool-eraser').classList.toggle('active', tool === 'eraser');
+    }
+
+    function updateOpacity(val) {
+        canvas.style.opacity = val / 100;
+    }
+
+    function updateUncertaintyAlpha(val) {
+    const alpha = Math.round(val) / 100;
+    window.uncertaintyAlpha = alpha;
+    document.getElementById('uncertainty-alpha-label').textContent = alpha.toFixed(2);
+    drawCanvasWithZoom();
+        }
+
+    function startTrain() {
+        const btn = document.querySelector('.top-bar .btn');
+        btn.textContent = "正在训练...";
+        const trainPath = document.getElementById('train-path').value;
+        // 这里假设 masks 和 image_coords 为空对象，实际可根据需求调整
+        const payload = {
+            training_data_path: trainPath,
+            masks: {},
+            image_coords: {}
+        };
+        fetch('/train/start', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Token': 'change-me' // 如有实际 token 请替换
+            },
+            body: JSON.stringify(payload)
+        })
+        .then(async r => {
+            if (!r.ok) {
+                let err = await r.json().catch(()=>({}));
+                throw new Error(err.detail || '训练启动失败');
+            }
+            return r.json();
+        })
+        .then(d => {
+            document.getElementById('train-status').textContent = '训练已启动，job_id: ' + d.job_id;
+            btn.textContent = "一键启动训练";
+        })
+        .catch(e => {
+            document.getElementById('train-status').textContent = '错误: ' + e.message;
+            btn.textContent = "一键启动训练";
+        });
+    }
+
+    function saveCorrection() {
+        // 保存为原始图片尺寸的mask
+        let correctedData;
+        if (baseImg.naturalWidth && baseImg.naturalHeight && (canvas.width !== baseImg.naturalWidth || canvas.height !== baseImg.naturalHeight)) {
+            // 新建隐藏canvas，大小为原图尺寸
+            const exportCanvas = document.createElement('canvas');
+            exportCanvas.width = baseImg.naturalWidth;
+            exportCanvas.height = baseImg.naturalHeight;
+            const exportCtx = exportCanvas.getContext('2d');
+            // 将当前mask-canvas内容拉伸到原图尺寸
+            exportCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, baseImg.naturalWidth, baseImg.naturalHeight);
+            correctedData = exportCanvas.toDataURL();
+        } else {
+            correctedData = canvas.toDataURL();
+        }
+        let filename = '.fits';
+        const active = document.querySelector('.file-item.active');
+        if (active) {
+            const txt = active.textContent.trim();
+            if (txt.startsWith('📄')) {
+                const orig = txt.slice(1).trim();  
+                const baseName = orig.split('/').pop().split('\\').pop();
+                filename = baseName;
+                // 记录已修改
+                modifiedImages.add(filename);
+                document.getElementById('modified-count').textContent = modifiedImages.size;
+            }
+        }
+        const trainingPath = document.getElementById('train-path').value;
+        fetch('/save_correction', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Token': 'change-me'
+            },
+            body: JSON.stringify({
+                mask_b64: correctedData,
+                filename: filename,
+                training_data_path: trainingPath
+            })
+        })
+        .then(async r => {
+            if (!r.ok) {
+                let err = await r.json().catch(()=>({}));
+                throw new Error(err.detail || '保存失败');
+            }
+            return r.json();
+        })
+        .then(d => {
+            showSaveStatus('保存成功');
+            // 自动切换到下一张
+            setTimeout(() => { gotoImage(1); }, 300);
+        })
+        .catch(e => {
+            showSaveStatus('保存失败: ' + e.message, true);
+        });
+    }
+
+    // 显示保存状态
+    function showSaveStatus(msg, isError) {
+        let statusBar = document.getElementById('save-status-bar');
+        if (!statusBar) {
+            statusBar = document.createElement('div');
+            statusBar.id = 'save-status-bar';
+            statusBar.style.position = 'fixed';
+            statusBar.style.bottom = '24px';
+            statusBar.style.left = '50%';
+            statusBar.style.transform = 'translateX(-50%)';
+            statusBar.style.background = isError ? '#f87171' : '#22c55e';
+            statusBar.style.color = '#fff';
+            statusBar.style.padding = '8px 32px';
+            statusBar.style.borderRadius = '6px';
+            statusBar.style.fontSize = '15px';
+            statusBar.style.zIndex = 9999;
+            document.body.appendChild(statusBar);
+        }
+        statusBar.textContent = msg;
+        statusBar.style.background = isError ? '#f87171' : '#22c55e';
+        statusBar.style.display = 'block';
+        setTimeout(() => {
+            statusBar.style.display = 'none';
+        }, 1800);
+    }
+
+    // 上一张/下一张切换
+    function gotoImage(offset) {
+        const items = window._trainImageItems || [];
+        if (!items.length) return;
+        let newIdx = currentIdx + offset;
+        if (newIdx < 0) newIdx = 0;
+        if (newIdx >= items.length) newIdx = items.length - 1;
+        if (newIdx === currentIdx) return;
+        currentIdx = newIdx;
+        // 高亮
+        const fileItems = document.querySelectorAll('.file-item');
+        fileItems.forEach(e => e.classList.remove('active'));
+        if (fileItems[newIdx]) fileItems[newIdx].classList.add('active');
+        inferTrainImage(items[newIdx], newIdx);
+    }
+</script>
+
+</body>
+</html>
